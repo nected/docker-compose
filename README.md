@@ -36,7 +36,10 @@ cd docker-compose
 
 # Pull and Start the containers
 docker compose pull
-docker-compose up
+docker compose up -d
+
+# Stop the containers
+docker compose down
 ```
 
 ### 🌐 Accessing the Application
@@ -45,7 +48,7 @@ Once the services are up:
 - Login credentials:
 ```
 Email: dev@nected.local
-Password: devPass123
+Password: dev@Pass123
 ```
 
 ### 🔗 API Access Note
@@ -57,20 +60,37 @@ http://localhost:8002/
 
 ---
 ## 🧰 Troubleshooting
-### 🖥️ Apple M4 (ARM) Compatibility
-If you're using a Mac with Apple Silicon (M4/M3/M2), you must update JVM options for Elasticsearch.
+### ⬆️ Upgrading an existing setup
+This release moves to PostgreSQL 17, Elasticsearch 9, Temporal 1.32 and Valkey 8 (in place of Redis 7). A fresh install needs nothing extra. If you already have data from an earlier release, PostgreSQL 17 and Elasticsearch 9 will not start on the old volumes, so upgrade with these steps, run from this folder after pulling the new files:
 
-Steps:
-1. Open the .env file located in the root of the docker-compose folder.
-2. Uncomment the following two lines (around line 10–11):
+1. Back up PostgreSQL using the old version:
 ```
-ES_JAVA_OPTS="-Xms512m -Xmx512m -XX:UseSVE=0"
-ES_CLI_JAVA_OPTS="-XX:UseSVE=0"
+docker compose down
+POSTGRES_VERSION=15-alpine docker compose up -d --wait postgres
+docker compose exec -T postgres pg_dumpall -U nected > nected-backup.sql
+docker compose down
 ```
-3. Save the file and re-run:
+2. Recreate the PostgreSQL volume on version 17 and restore the backup. The two `already exists` errors printed for the `nected` role and database are expected.
 ```
-docker-compose up
+docker volume rm nected-docker_postgres
+docker compose up -d --wait postgres
+docker compose exec -T postgres psql -U nected -d nected -q < nected-backup.sql
 ```
+3. Take Elasticsearch through 8.19 once (version 9 only accepts data from 8.19 or later):
+```
+ELASTIC_VERSION=8.19.26 docker compose up -d --wait elasticsearch
+```
+4. Start everything on the new versions:
+```
+docker compose up -d
+```
+
+Keep `nected-backup.sql` until you have checked your rules and workflows. Valkey starts on a new, empty `nected-docker_valkey` volume; the cache it replaces is rebuilt automatically, and the old volume can be deleted with `docker volume rm nected-docker_redis`.
+
+If you do not need the existing data at all, `docker compose down -v` followed by `docker compose up -d` starts clean instead.
+
+Temporal now runs from `temporalio/server`; the `temporal-setup` service applies its schema (PostgreSQL and Elasticsearch) on every start and exits.
+
 ###  🌐 Connecting to Local APIs/Databases
 To integrate your local APIs or databases with Nected:
 - Use your machine's IP address instead of localhost in API/database connection URLs.

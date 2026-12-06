@@ -17,14 +17,16 @@ services:
       start_period: 40s
 
   redis:
-    image: redis:${REDIS_VERSION}
+    # Valkey (Redis-compatible). The service keeps the name "redis" because the
+    # Nected services connect to it by that hostname.
+    image: valkey/valkey:${VALKEY_VERSION}
     networks:
       - nected-network
-    command: redis-server --save 20 1 --loglevel warning
+    command: valkey-server --save 20 1 --loglevel warning
     volumes:
-      - redis:/data
+      - valkey:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      test: ["CMD-SHELL", "valkey-cli ping | grep PONG"]
       interval: 1s
       timeout: 3s
       retries: 5
@@ -38,7 +40,6 @@ services:
     mem_limit: ${MEM_LIMIT}
     environment:
       ES_JAVA_OPTS: ${ES_JAVA_OPTS}
-      CLI_JAVA_OPTS: ${ES_CLI_JAVA_OPTS}
       bootstrap.memory_lock: true
       ELASTIC_PASSWORD: esPass123
       discovery.type: single-node
@@ -61,13 +62,34 @@ services:
       timeout: 10s
       retries: 5
       start_period: 40s
-  temporal:
+  temporal-setup:
     depends_on:
       elasticsearch:
         condition: service_healthy
       postgres:
-         condition: service_healthy
-    image: temporalio/auto-setup:${TEMPORAL_VERSION}
+        condition: service_healthy
+    image: temporalio/admin-tools:${TEMPORAL_VERSION}
+    networks:
+      - nected-network
+    restart: on-failure:5
+    volumes:
+      - ./scripts:/scripts
+    environment:
+      - DB_PORT=5432
+      - POSTGRES_USER=nected
+      - SQL_PASSWORD=psqlPass123
+      - POSTGRES_SEEDS=postgres
+      - ES_SERVER=http://elasticsearch:9200
+      - ES_USER=elastic
+      - ES_PWD=esPass123
+      - ES_VISIBILITY_INDEX=temporal_visibility_v1_dev
+    entrypoint: ["/bin/sh"]
+    command: /scripts/temporal-setup.sh
+  temporal:
+    depends_on:
+      temporal-setup:
+        condition: service_completed_successfully
+    image: temporalio/server:${TEMPORAL_VERSION}
     networks:
       - nected-network
     volumes:
@@ -78,6 +100,7 @@ services:
       - POSTGRES_USER=nected
       - POSTGRES_PWD=psqlPass123
       - POSTGRES_SEEDS=postgres
+      - BIND_ON_IP=0.0.0.0
       - DYNAMIC_CONFIG_FILE_PATH=/etc/temporal/config/dynamicconfig/development-sql.yaml
       - ENABLE_ES=true
       - ES_SCHEME=http
@@ -86,6 +109,13 @@ services:
       - ES_PWD=esPass123
       - ES_VERSION=v7
       - ES_PORT=9200
+      - ES_VIS_INDEX=temporal_visibility_v1_dev
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "7233"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 30s
     labels:
       kompose.volume.type: configMap
   nalanda:
@@ -112,9 +142,12 @@ services:
       /app/nalanda nalanda
   vidhaan:
     depends_on:
-      - temporal
-      - redis
-      - postgres
+      temporal:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_started
     image: public.ecr.aws/f6k1n6r3/vidhaan:${VIDHAAN_TAG}
     networks:
       - nected-network
@@ -166,5 +199,5 @@ volumes:
     driver: local
   postgres:
     driver: local
-  redis:
+  valkey:
     driver: local
